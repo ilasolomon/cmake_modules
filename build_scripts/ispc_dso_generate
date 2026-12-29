@@ -270,7 +270,8 @@ def declareISPCAttributeKey(data, attr, ns):
     if keyType != 'UNKNOWN_ATTR_TYPE':
         text = ('namespace ' + ns + ' { extern AttributeKey<%s> %s;' %
                  (data['type'], attr) + ' }\n')
-        text += ('%s *%s = (%s *) &%s::%s;\n' %
+        # extern "C", as ISPC looks for the plain name, and some compilers mangle those of C++ variables
+        text += ('extern "C" { %s *%s = (%s *) &%s::%s; }\n' %
                  (keyType, attr, keyType, ns, attr))
     else:
         text = ''

@@ -86,6 +86,8 @@ if(IsDarwinPlatform)
 
 elseif(IsWindowsPlatform)
     set(GLOBAL_ISPC_HEADER_ROOT "${CMAKE_BINARY_DIR}/")
+    # Tells the headers shared with C++ to use the layout of Microsoft's compiler and standard library
+    set(GLOBAL_ISPC_FLAGS -DMSVC_LAYOUT)
     # /arch:AVX2 makes the C++ compiler define __AVX__ and __AVX2__, but not the SSE macros.
     set(GLOBAL_CPP_FLAGS
         $<$<COMPILE_LANGUAGE:ISPC>:__AVX__>
@@ -106,6 +108,9 @@ elseif(IsWindowsPlatform)
     # Few symbols are marked for export, so export every function. Data has to be marked.
     set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
     set(GLOBAL_ISPC_INSTRUCTION_SETS avx2-i32x8)
+    # Some shading functions need more than the default 1 MB of stack (e.g. StochasticFlakes). Use 8 MB, as on Linux.
+    # Threads which don't ask for a size get the program's, too.
+    add_link_options($<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:/STACK:8388608>)
 
 else() # Linux
     set(GLOBAL_CPP_FLAGS __AVX__)
@@ -113,6 +118,33 @@ else() # Linux
     set(GLOBAL_INSTALL_RPATH "$ORIGIN" "$ORIGIN/../lib64" "${COMPILER_LIBRARY_DIR}")
     set(GLOBAL_ISPC_INSTRUCTION_SETS avx2-i32x8)
 endif()
+
+# ================================================
+# Lets a project include its own headers as <package/...>, from the build directory (generated headers) and from the
+# source directory. Elsewhere, Git makes the link in the source directory.
+# ================================================
+function(omr_include_links package)
+    if(NOT IsWindowsPlatform)
+        file(CREATE_LINK ../lib ${PROJECT_BINARY_DIR}/include/${package} SYMBOLIC)
+        return()
+    endif()
+
+    # Symbolic links need extra rights on Windows, but directory junctions don't. Git checks out the
+    # include/${package} link as a text file, so that gets a junction too.
+    foreach(pair "include|${PROJECT_BINARY_DIR}/lib" "source_include|${PROJECT_SOURCE_DIR}/lib")
+        string(REPLACE "|" ";" pair "${pair}")
+        list(GET pair 0 directory)
+        list(GET pair 1 target)
+        set(link "${PROJECT_BINARY_DIR}/${directory}/${package}")
+        if(NOT EXISTS "${link}")
+            file(MAKE_DIRECTORY "${PROJECT_BINARY_DIR}/${directory}" "${target}")
+            file(TO_NATIVE_PATH "${link}" link)
+            file(TO_NATIVE_PATH "${target}" target)
+            execute_process(COMMAND cmd /c mklink /J "${link}" "${target}" OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
+        endif()
+    endforeach()
+    include_directories("${PROJECT_BINARY_DIR}/source_include")
+endfunction()
 
 # ================================================
 # Options
@@ -126,3 +158,22 @@ endif()
 if(CMAKE_CXX_COMPILER_LOADED)
     include(OMR_Atomic)
 endif()
+
+# For a library that calls functions of a library which itself links to it. Windows needs to know where every function
+# comes from when it links, so this makes an import library from <name>.def in the current folder, which lists those
+# functions, and links the target to it. The other platforms find the functions when the program runs.
+function(omr_windows_imports target name)
+    if(NOT IsWindowsPlatform)
+        return()
+    endif()
+    set(importLibrary ${CMAKE_CURRENT_BINARY_DIR}/${name}.lib)
+    if(NOT TARGET ${name})
+        add_custom_command(OUTPUT ${importLibrary}
+            COMMAND ${CMAKE_AR} /nologo /machine:x64 /def:${CMAKE_CURRENT_SOURCE_DIR}/${name}.def /out:${importLibrary}
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${name}.def
+            VERBATIM)
+        add_custom_target(${name} DEPENDS ${importLibrary})
+    endif()
+    target_link_libraries(${target} PRIVATE ${importLibrary})
+    add_dependencies(${target} ${name})
+endfunction()

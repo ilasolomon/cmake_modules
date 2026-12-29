@@ -51,10 +51,9 @@ function(Moonray_dso_cxx_compile_options target)
                 -Wno-unused-value               # For opt-debug build MNRY_VERIFY(exp) the value is not used.
         )
     elseif (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC") # quoted, as MSVC is also a variable
-        # These match SceneRdl2CompileOptions.cmake
         target_compile_options(${target}
             PRIVATE
-                /arch:AVX2 /fp:fast /bigobj /Zc:__cplusplus /Zc:preprocessor /utf-8
+                /arch:AVX2 /bigobj /Zc:__cplusplus /Zc:preprocessor /utf-8
                 /wd4244 /wd4267 /wd4305 /wd4251 /wd4275 /wd4996
         )
     elseif (CMAKE_CXX_COMPILER_ID STREQUAL Intel)
@@ -256,20 +255,31 @@ endfunction()
 #
 # attributes.cc is expected with the source.
 if(IsWindowsPlatform)
-    set(MOONRAY_DSO_LINK_COMMAND copy_if_different) # Symbolic links need extra rights on Windows
+    set(MOONRAY_DSO_LINK_COMMAND copy_if_different CACHE INTERNAL "") # Symbolic links need extra rights on Windows
 else()
-    set(MOONRAY_DSO_LINK_COMMAND create_symlink)
+    set(MOONRAY_DSO_LINK_COMMAND create_symlink CACHE INTERNAL "")
 endif()
 
 # Windows treats DSOs as runtime files, like programs. Keep them out of CMAKE_RUNTIME_OUTPUT_DIRECTORY, so that they
 # are built where the other platforms build them. A DSO and its proxy would also write the same import library,
 # which nothing needs.
 function(moonray_dso_windows_output target)
+    if(NOT IsWindowsPlatform)
+        return()
+    endif()
     set_target_properties(${target} PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
         ARCHIVE_OUTPUT_NAME ${target}
         # Only the functions marked with RDL2_DSO_EXPORT are looked up
         WINDOWS_EXPORT_ALL_SYMBOLS OFF)
+    # Shaders also use the libraries which shading_ispc depends on. The other platforms find those functions in the
+    # program that loads the DSO, but Windows needs to know which library they come from. Libraries that end up not
+    # being used aren't loaded.
+    if(NOT target MATCHES "_proxy$")
+        target_link_libraries(${target} PRIVATE
+            $<TARGET_NAME_IF_EXISTS:Moonray::rendering_shading>
+            $<TARGET_NAME_IF_EXISTS:Moonray::shading_eval_ispc>)
+    endif()
 endfunction()
 
 function(moonray_dso_simple targetName)
@@ -336,12 +346,10 @@ function(moonray_dso_simple targetName)
        # Defines a custom command that when run generates the json files
        # needed for third party apps
        add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${dsoName}.json
-           POST_BUILD
            COMMAND rdl2_json_exporter --dso_path ${CMAKE_CURRENT_BINARY_DIR}/${configDir}
            --in $<TARGET_FILE:${targetName}_proxy>
            --out ${CMAKE_CURRENT_BINARY_DIR}/${dsoName}.json
            DEPENDS ${targetName}_proxy
-           BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/${dsoName}.json
            VERBATIM
            )
        add_custom_target(coredata_${targetName} ALL DEPENDS
@@ -398,6 +406,13 @@ if (NOT DEFINED PYTHON_EXECUTABLE)
     set(PYTHON_EXECUTABLE python)
 endif()
 
+if(IsWindowsPlatform) # Scripts can't be run directly
+    find_package(Python REQUIRED COMPONENTS Interpreter)
+    set(ISPC_DSO_GEN_COMMAND ${Python_EXECUTABLE} ${ISPC_DSO_GEN_SCRIPT} CACHE INTERNAL "")
+else()
+    set(ISPC_DSO_GEN_COMMAND ${ISPC_DSO_GEN_SCRIPT} CACHE INTERNAL "")
+endif()
+
 # Create a DSO target from .cc, .ispc sources and JSON attribute description
 # Parameters:
 #   name                : The name of the target and source filenames, eg.
@@ -447,7 +462,7 @@ function(moonray_ispc_dso name)
         COMMAND
             ${CMAKE_COMMAND} -E make_directory ${genDir}
         COMMAND
-            ${ISPC_DSO_GEN_SCRIPT} ${jsonSrc}
+            ${ISPC_DSO_GEN_COMMAND} ${jsonSrc}
             -o ${genDir} -i ${jsonIncludeDir}
         DEPENDS
             ${jsonSrc}
@@ -480,7 +495,7 @@ function(moonray_ispc_dso name)
     file(RELATIVE_PATH relBinDir ${CMAKE_BINARY_DIR} ${genDir})
     set_target_properties(${objLib} PROPERTIES
         ISPC_HEADER_SUFFIX _ispc_stubs.h
-        ISPC_HEADER_DIRECTORY /${relBinDir}
+        ISPC_HEADER_DIRECTORY ${GLOBAL_ISPC_HEADER_ROOT}${relBinDir}
         ISPC_INSTRUCTION_SETS ${GLOBAL_ISPC_INSTRUCTION_SETS}
         LINKER_LANGUAGE CXX
     )
@@ -520,6 +535,7 @@ function(moonray_ispc_dso name)
     target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${genDir})
     target_link_libraries(${name} PUBLIC ${ARG_DEPENDENCIES})
     add_dependencies(${name} ${objLib})
+    moonray_dso_windows_output(${name})
     Moonray_dso_cxx_compile_definitions(${name})
     Moonray_dso_cxx_compile_features(${name})
     Moonray_dso_cxx_compile_options(${name})
@@ -537,6 +553,7 @@ function(moonray_ispc_dso name)
 
     # Xcode requires both targets using custom command outputs to share a common dependency
     add_dependencies(${name}_proxy ${objLib})
+    moonray_dso_windows_output(${name}_proxy)
 
     Moonray_dso_cxx_compile_options(${name}_proxy)
     Moonray_dso_link_options(${name}_proxy)
