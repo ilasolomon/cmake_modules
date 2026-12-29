@@ -30,6 +30,10 @@ endif()
 # ================================================
 include(CheckLanguage)
 
+# Starts ISPC_HEADER_DIRECTORY, which is relative to the build directory. On Windows a leading slash
+# would mean the root of the drive.
+set(GLOBAL_ISPC_HEADER_ROOT "/")
+
 if(IsUnixPlatform)
     list(APPEND GLOBAL_COMPILE_DEFINITIONS PLATFORM_UNIX)
 endif()
@@ -80,7 +84,30 @@ if(IsDarwinPlatform)
         OIIO_NO_AVX2=1
     )
 
-else() # Linux/Windows
+elseif(IsWindowsPlatform)
+    set(GLOBAL_ISPC_HEADER_ROOT "${CMAKE_BINARY_DIR}/")
+    # /arch:AVX2 makes the C++ compiler define __AVX__ and __AVX2__, but not the SSE macros.
+    set(GLOBAL_CPP_FLAGS
+        $<$<COMPILE_LANGUAGE:ISPC>:__AVX__>
+        $<$<COMPILE_LANGUAGE:C,CXX>:__SSE3__>
+        $<$<COMPILE_LANGUAGE:C,CXX>:__SSSE3__>
+        $<$<COMPILE_LANGUAGE:C,CXX>:__SSE4_1__>
+        $<$<COMPILE_LANGUAGE:C,CXX>:__SSE4_2__>
+        $<$<COMPILE_LANGUAGE:C,CXX>:__PRETTY_FUNCTION__=__FUNCSIG__>
+    )
+    list(APPEND GLOBAL_COMPILE_DEFINITIONS
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        _USE_MATH_DEFINES
+        _CRT_SECURE_NO_WARNINGS
+        BOOST_ALL_NO_LIB
+        _HAS_AUTO_PTR_ETC=1 # std::random_shuffle etc, as for libc++
+    )
+    # Few symbols are marked for export, so export every function. Data has to be marked.
+    set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    set(GLOBAL_ISPC_INSTRUCTION_SETS avx2-i32x8)
+
+else() # Linux
     set(GLOBAL_CPP_FLAGS __AVX__)
     set(GLOBAL_LINK_FLAGS "-Wl,--enable-new-dtags")
     set(GLOBAL_INSTALL_RPATH "$ORIGIN" "$ORIGIN/../lib64" "${COMPILER_LIBRARY_DIR}")

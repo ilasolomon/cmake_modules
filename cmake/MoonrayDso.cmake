@@ -50,6 +50,13 @@ function(Moonray_dso_cxx_compile_options target)
                 -Wno-deprecated-declarations    # disable auto_ptr deprecated warnings from log4cplus-1.
                 -Wno-unused-value               # For opt-debug build MNRY_VERIFY(exp) the value is not used.
         )
+    elseif (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC") # quoted, as MSVC is also a variable
+        # These match SceneRdl2CompileOptions.cmake
+        target_compile_options(${target}
+            PRIVATE
+                /arch:AVX2 /fp:fast /bigobj /Zc:__cplusplus /Zc:preprocessor /utf-8
+                /wd4244 /wd4267 /wd4305 /wd4251 /wd4275 /wd4996
+        )
     elseif (CMAKE_CXX_COMPILER_ID STREQUAL Intel)
         target_compile_options(${target}
             # TODO: Some if not all of these should probably be PUBLIC
@@ -220,7 +227,9 @@ function(Moonray_dso_cxx_compile_features target)
 endfunction()
 
 function(Moonray_dso_link_options target)
-    if(NOT IsDarwinPlatform)
+    if(IsWindowsPlatform)
+        # Nothing to add
+    elseif(NOT IsDarwinPlatform)
         target_link_options(${target}
             PRIVATE
                 -Wl,--enable-new-dtags              # Use RUNPATH instead of RPATH
@@ -246,6 +255,23 @@ endfunction()
 #   DEPENDENCIES        : list of target libraries to link
 #
 # attributes.cc is expected with the source.
+if(IsWindowsPlatform)
+    set(MOONRAY_DSO_LINK_COMMAND copy_if_different) # Symbolic links need extra rights on Windows
+else()
+    set(MOONRAY_DSO_LINK_COMMAND create_symlink)
+endif()
+
+# Windows treats DSOs as runtime files, like programs. Keep them out of CMAKE_RUNTIME_OUTPUT_DIRECTORY, so that they
+# are built where the other platforms build them. A DSO and its proxy would also write the same import library,
+# which nothing needs.
+function(moonray_dso_windows_output target)
+    set_target_properties(${target} PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+        ARCHIVE_OUTPUT_NAME ${target}
+        # Only the functions marked with RDL2_DSO_EXPORT are looked up
+        WINDOWS_EXPORT_ALL_SYMBOLS OFF)
+endfunction()
+
 function(moonray_dso_simple targetName)
     set(options SKIP_INSTALL TEST_DSO)
     set(oneValueArgs DSO_NAME SOURCE_DIR)
@@ -276,8 +302,12 @@ function(moonray_dso_simple targetName)
 
     # full dso
     set_target_properties(${targetName} PROPERTIES PREFIX "") # removes "lib" prefix from .so
-    if(IsDarwinPlatform)
-        set_target_properties(${targetName} PROPERTIES SUFFIX ".so") # switch .dylib for .so
+    if(IsDarwinPlatform OR IsWindowsPlatform)
+        set_target_properties(${targetName} PROPERTIES SUFFIX ".so") # switch .dylib or .dll for .so
+    endif()
+    if(IsWindowsPlatform)
+        moonray_dso_windows_output(${targetName})
+        moonray_dso_windows_output(${targetName}_proxy)
     endif()
     target_sources(${targetName} PRIVATE ${src})
     target_include_directories(${targetName} PRIVATE ${includeDir})
@@ -320,8 +350,8 @@ function(moonray_dso_simple targetName)
        # copy resulting DSOs to <build>/rdl2dso dir to be found by tests
        add_custom_command(TARGET ${targetName} POST_BUILD
            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/rdl2dso
-           COMMAND ${CMAKE_COMMAND} -E create_symlink $<TARGET_FILE:${targetName}> ${CMAKE_BINARY_DIR}/rdl2dso/$<TARGET_FILE_NAME:${targetName}>
-           COMMAND ${CMAKE_COMMAND} -E create_symlink $<TARGET_FILE:${targetName}_proxy> ${CMAKE_BINARY_DIR}/rdl2dso/$<TARGET_FILE_NAME:${targetName}_proxy>
+           COMMAND ${CMAKE_COMMAND} -E ${MOONRAY_DSO_LINK_COMMAND} $<TARGET_FILE:${targetName}> ${CMAKE_BINARY_DIR}/rdl2dso/$<TARGET_FILE_NAME:${targetName}>
+           COMMAND ${CMAKE_COMMAND} -E ${MOONRAY_DSO_LINK_COMMAND} $<TARGET_FILE:${targetName}_proxy> ${CMAKE_BINARY_DIR}/rdl2dso/$<TARGET_FILE_NAME:${targetName}_proxy>
        )
    endif()
 
@@ -329,10 +359,12 @@ function(moonray_dso_simple targetName)
         install(TARGETS ${targetName} COMPONENT ${targetName}
             LIBRARY DESTINATION ${RDL2DSO_INSTALL_DIR}
             NAMELINK_SKIP
+            RUNTIME DESTINATION ${RDL2DSO_INSTALL_DIR} # Windows
             )
         install(TARGETS ${targetName}_proxy COMPONENT ${targetName}
             LIBRARY DESTINATION ${RDL2DSO_INSTALL_DIR}
             NAMELINK_SKIP
+            RUNTIME DESTINATION ${RDL2DSO_INSTALL_DIR} # Windows
             )
         if (NOT ARG_TEST_DSO)
             install(FILES ${CMAKE_CURRENT_BINARY_DIR}/${dsoName}.json
@@ -520,8 +552,8 @@ function(moonray_ispc_dso name)
        set(proxyDsoPath "${CMAKE_CURRENT_BINARY_DIR}/${configDir}/${name}.so.proxy")
        add_custom_command(TARGET ${name} POST_BUILD
            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/rdl2dso
-           COMMAND ${CMAKE_COMMAND} -E create_symlink $<TARGET_FILE:${name}> ${CMAKE_BINARY_DIR}/rdl2dso/$<TARGET_FILE_NAME:${name}>
-           COMMAND ${CMAKE_COMMAND} -E create_symlink $<TARGET_FILE:${name}_proxy> ${CMAKE_BINARY_DIR}/rdl2dso/$<TARGET_FILE_NAME:${name}_proxy>
+           COMMAND ${CMAKE_COMMAND} -E ${MOONRAY_DSO_LINK_COMMAND} $<TARGET_FILE:${name}> ${CMAKE_BINARY_DIR}/rdl2dso/$<TARGET_FILE_NAME:${name}>
+           COMMAND ${CMAKE_COMMAND} -E ${MOONRAY_DSO_LINK_COMMAND} $<TARGET_FILE:${name}_proxy> ${CMAKE_BINARY_DIR}/rdl2dso/$<TARGET_FILE_NAME:${name}_proxy>
            COMMAND rdl2_json_exporter --dso_path ${CMAKE_CURRENT_BINARY_DIR}/${configDir}
                --in ${proxyDsoPath}
                --out ${CMAKE_CURRENT_BINARY_DIR}/${name}.json
@@ -534,10 +566,12 @@ function(moonray_ispc_dso name)
         install(TARGETS ${name} COMPONENT ${name}
             LIBRARY DESTINATION ${RDL2DSO_INSTALL_DIR}
             NAMELINK_SKIP
+            RUNTIME DESTINATION ${RDL2DSO_INSTALL_DIR} # Windows
         )
         install(TARGETS ${name}_proxy COMPONENT ${name}
             LIBRARY DESTINATION ${RDL2DSO_INSTALL_DIR}
             NAMELINK_SKIP
+            RUNTIME DESTINATION ${RDL2DSO_INSTALL_DIR} # Windows
         )
         if (NOT ARG_TEST_DSO)
             install(FILES ${CMAKE_CURRENT_BINARY_DIR}/${name}.json
