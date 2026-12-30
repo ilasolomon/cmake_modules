@@ -502,6 +502,14 @@ function(moonray_ispc_dso name)
     target_link_libraries(${objLib} PRIVATE ${ARG_DEPENDENCIES})
     Moonray_dso_ispc_compile_options(${objLib})
 
+    if(IsWindowsPlatform)
+        # ISPC can't open longer paths. It writes a dependency file next to the object file.
+        string(LENGTH "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/${objLib}.dir/${name}.ispc.obj.d" pathLength)
+        if(pathLength GREATER 259)
+            message(WARNING "The path of the build directory is too long to compile ${name} (${pathLength} characters, the limit is 259).")
+        endif()
+    endif()
+
     # Ensure ISPC header generation completes before ISPC compilation starts
     get_target_property(objLibIspcDep ${objLib} ISPC_DEP_TARGET)
     if(objLibIspcDep)
