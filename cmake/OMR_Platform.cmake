@@ -111,6 +111,10 @@ elseif(IsWindowsPlatform)
     # Some shading functions need more than the default 1 MB of stack (e.g. StochasticFlakes). Use 8 MB, as on Linux.
     # Threads which don't ask for a size get the program's, too.
     add_link_options($<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:/STACK:8388608>)
+    # Programs use UTF-8 as their code page, for file names with characters outside ASCII.
+    add_link_options(
+        "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:/MANIFEST:EMBED>"
+        "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:/MANIFESTINPUT:${CMAKE_CURRENT_LIST_DIR}/OMR_Windows.manifest>")
 
 else() # Linux
     set(GLOBAL_CPP_FLAGS __AVX__)
